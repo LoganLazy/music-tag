@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>音乐刮削工具</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+         margin: 0; background: #f5f6f8; color: #222; }
+  header { background: #1e2530; color: #fff; padding: 14px 20px; }
+  header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  header .sub { font-size: 12px; color: #9aa4b2; margin-top: 3px; }
+  .bar { padding: 14px 20px; background: #fff; border-bottom: 1px solid #e3e6ea;
+         display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  button { border: none; border-radius: 6px; padding: 8px 14px; font-size: 14px;
+           cursor: pointer; background: #eceef1; color: #333; }
+  button:hover { background: #e0e3e8; }
+  button.primary { background: #225ed6; color: #fff; }
+  button.primary:hover { background: #2860d8; }
+  button.danger { background: #fff1f0; color: #ae282c; }
+  button:disabled { opacity: .55; cursor: default; }
+  #dir, #keyword, select { min-width: 0; padding: 8px 10px; border: 1px solid #ccd2da;
+          border-radius: 6px; font-size: 13px; color: #444; background: #fafbfc; }
+  #dir, #keyword { flex: 1 1 170px; }
+  #tableWrap { overflow-x: auto; }
+  #tableWrap table { min-width: 660px; }
+  td { overflow-wrap: anywhere; }
+  input[type=checkbox] { vertical-align: middle; accent-color: #225ed6; }
+  .stat { padding: 8px 20px; font-size: 13px; color: #555; background: #fff;
+          border-bottom: 1px solid #eee; display: none; }
+  #prog { height: 4px; background: #e3e6ea; display: none; }
+  #prog > div { height: 100%; width: 0; background: #2f6fed; transition: width .2s; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #f0f1f3; }
+  th { position: sticky; top: 0; background: #f8f9fb; font-weight: 600; color: #555;
+       font-size: 12px; }
+  tr:hover td { background: #fafbfd; }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px;
+         margin-right: 3px; }
+  .miss { background: #fff0e9; color: #9c411c; margin-block: 2px; }
+  .ok-badge, .st-ok { color: #117444; font-weight: 600; }
+  .st-fail { color: #ba2a33; }
+  .st-partial, .st-review { color: #98530c; }
+  .st-skip { color: #555; }
+  .st-run, .st-preview, .cand .src { color: #225ed6; }
+  td.act button { padding: 6px 10px; font-size: 13px; }
+  #modal { border: 0; border-radius: 10px; padding: 0; width: min(720px, 96vw);
+           max-height: 90vh; color: inherit; }
+  #modal::backdrop { background: rgba(16, 28, 48, .48); }
+  #modal h2 { margin: 0; padding: 16px 20px; border-bottom: 1px solid #eee;
+              font-size: 16px; overflow-wrap: anywhere; }
+  #mClose { float: right; margin: 10px 14px; }
+  #mKw, #notice { padding: 10px 20px; font-size: 13px; color: #526072; overflow-wrap: anywhere; }
+  #notice:empty { display: none; }
+  .actions { position: sticky; bottom: 0; border-top: 1px solid #e3e6ea; justify-content: flex-end; }
+  #diff { table-layout: fixed; }
+  #diff label { white-space: nowrap; }
+  #diff th:first-child { width: 100px; }
+  #diff td:last-child { background: #f4f8ff; }
+  #diff img { width: 54px; vertical-align: middle; }
+  .cand { display: flex; gap: 12px; padding: 12px 20px; border-bottom: 1px solid #f0f1f3;
+          align-items: center; }
+  .cand img { width: 54px; height: 54px; border-radius: 6px; object-fit: cover;
+              background: #eee; flex: none; }
+  .cand .info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .cand .t { font-weight: 600; }
+  .cand .m { font-size: 13px; color: #526072; margin-top: 3px; }
+  .cand .src { font-size: 12px; }
+  .cand.matched { background: #f0f9f2; }
+  .empty { padding: 60px 20px; text-align: center; color: #596575; font-size: 14px; }
+  .empty strong { display: block; font-size: 17px; margin-bottom: 10px; color: #303d50; }
+  @media (max-width: 650px) {
+    .bar, header, .cand { padding: 12px; gap: 8px; }
+    #dir { order: -1; flex-basis: 100%; }
+    button { padding: 8px 10px; }
+    th, td { padding: 8px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>音乐刮削工具</h1>
+  <div class="sub">标题 / 艺术家 / 专辑 / 年份 / 封面 / 歌词　·　默认保留已有标签</div>
+</header>
+
+<form class="bar" id="scanForm">
+  <button type="button" id="pick">选择文件夹</button>
+  <input id="dir" aria-label="音乐目录" placeholder="或直接粘贴目录路径…" required>
+  <button class="primary" id="scan">扫描</button>
+  <button type="button" id="preview" disabled>批量预览</button>
+  <button type="button" id="apply" class="primary" disabled>写入选中</button>
+  <button type="button" id="stop" hidden>停止</button>
+  <button type="button" id="retry" hidden>重试失败项</button>
+  <button type="button" id="move" class="danger" hidden>移动失败项</button>
+</form>
+
+<div id="prog"><div></div></div>
+<div class="stat" id="stat" role="status"></div>
+
+<div id="tableWrap">
+  <div class="empty"><strong>选择音乐目录，检查缺失的标签</strong>
+    支持 FLAC、MP3 和 Ogg Vorbis。扫描和预览不会修改文件。</div>
+</div>
+
+<dialog id="modal" aria-labelledby="mTitle">
+  <button id="mClose">关闭</button>
+  <h2 id="mTitle"></h2>
+  <form id="searchForm" class="bar">
+    <input id="keyword" aria-label="搜索关键词" placeholder="修改歌名或艺人重新搜索">
+    <button>搜索候选</button>
+  </form>
+  <div id="mKw" role="status"></div>
+  <div id="mList"></div>
+</dialog>
+
+<script src="/app.js"></script>
+</body>
+</html>
