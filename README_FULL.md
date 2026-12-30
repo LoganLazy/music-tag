@@ -45,11 +45,30 @@
 
 ## 本地历史
 
-网页和命令行共用项目目录里的 `.music-tag-history.sqlite3`。按当时选定的根目录查看：例如对 `D:\Music\专辑\歌曲.mp3` 单独运行 `scrape.py`，历史归到 `D:\Music\专辑`，而从 `D:\Music` 扫描后批量写入的记录归到 `D:\Music`。
+源码版网页和命令行共用项目目录里的 `.music-tag-history.sqlite3`。Windows 单文件版单独使用 `%LOCALAPPDATA%\MusicTag\.music-tag-history.sqlite3`，不会把历史写到临时解压目录。两份数据库不自动迁移或合并。
+
+按当时选定的根目录查看：例如对 `D:\Music\专辑\歌曲.mp3` 单独运行 `scrape.py`，历史归到 `D:\Music\专辑`，而从 `D:\Music` 扫描后批量写入的记录归到 `D:\Music`。
 
 写入前先保存原标签快照。快照保存失败就不改文件，扫描、预览、跳过不记入历史。撤销会检查路径、文件标识、大小和修改时间；同一文件连续修改过时，从新到旧撤销。没有可靠写后版本的中断记录标为「待核对」，不自动恢复。
 
 恢复标签时会在音频同目录生成临时副本，回读验证后再替换原文件，需要一首歌大小的临时空间。恢复的是标签内容，不保证文件字节、ID3 版本或填充完全相同。为避免影响其他路径，硬链接文件不写入也不替换。成功撤销后保留历史条目并释放对应快照，不提供重做。未撤销的快照会占用本地磁盘；删除历史库会丢失这些撤销记录。
+
+## Windows 打包与验收
+
+使用 Windows x64、带 Tcl/Tk 的 64 位 CPython 和独立虚拟环境。本次使用 Python 3.14.7 和 PyInstaller 6.22.3。以下命令在项目根目录执行：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller==6.22.3
+.\.venv\Scripts\python.exe build_windows.py
+.\.venv\Scripts\python.exe -B tests/check_windows_exe.py dist/MusicTag.exe
+```
+
+`product.py` 的 `VERSION` 是网页、命令行、Windows 文件属性和压缩包名的版本来源，使用三段数字。构建脚本按 `WEB_FILES` 嵌入静态资源，在 `dist/` 输出 `MusicTag.exe`、包含程序及源码的版本化 ZIP 和记录两者摘要的 `.sha256` 文件。`build/` 是中间产物。成品使用说明见 [Windows 使用说明](docs/windows.md)。
+
+验收脚本需要本机 FFmpeg 生成静音样本。它把单个 EXE 复制到中文带空格的临时路径，用隔离的数据目录和精简的 PATH 运行，检查端口冲突、网页资源、读写、跨重启撤销及日志。`--diagnose` 只做本地组件检查，不需要 FFmpeg。
+
+网页服务将启动、接口状态、错误数和异常位置写入数据目录中的 `music-tag.log`。单个文件约 1 MiB，另保留最多 3 份轮换日志。不记录请求正文、歌曲路径、搜索词或歌词。
 
 ## 开发验证
 

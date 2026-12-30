@@ -18,11 +18,21 @@ function readSources() {
 }
 
 async function post(route, body) {
-  const response = await fetch("/api/" + route, {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
-  });
-  if (!response.ok) throw new Error(`请求失败（${response.status}）`);
-  const result = await response.json();
+  let response;
+  try {
+    response = await fetch("/api/" + route, {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+    });
+  } catch {
+    throw new Error("无法连接 Music Tag，请确认启动窗口仍在运行，必要时重新启动");
+  }
+  if (!response.ok) throw new Error(`本地服务请求失败（${response.status}），请检查启动窗口和运行日志`);
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error("本地服务响应不完整，请确认端口和版本后重新扫描");
+  }
   if (result.error) throw new Error(result.error);
   return result;
 }

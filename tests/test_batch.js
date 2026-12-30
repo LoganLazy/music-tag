@@ -54,6 +54,16 @@ function page() {
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test("服务断开、非成功状态及不完整响应给出不同的恢复提示", async () => {
+  const {run} = page();
+  run('fetch = async () => { throw new Error("network"); }');
+  await assert.rejects(run('post("scan", {})'), /启动窗口/);
+  run('fetch = async () => ({ok:false,status:503})');
+  await assert.rejects(run('post("scan", {})'), /503.*运行日志/);
+  run('fetch = async () => ({ok:true,json:async()=>{throw new Error("truncated")}})');
+  await assert.rejects(run('post("scan", {})'), /响应不完整.*重新扫描/);
+});
+
 test("按字段写入时不处理隐藏行，也不写其他缺失字段", async () => {
   const {get, calls, run} = page();
   get("fieldFilter").value = "cover";

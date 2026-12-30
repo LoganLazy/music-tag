@@ -8,8 +8,9 @@ from uuid import UUID, uuid4
 
 from audio_tags import SUPPORTED_EXTS, file_version, restore_tags, snapshot_tags
 from library import FAILED_DIR_NAME, checked_path
+from product import data_dir
 
-DB_PATH = Path(__file__).with_name(".music-tag-history.sqlite3")
+DB_PATH = data_dir() / ".music-tag-history.sqlite3"
 
 
 def _connect():

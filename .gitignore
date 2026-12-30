@@ -6,3 +6,6 @@ fill_all_failed.json
 fill_all_failed.txt
 audit_report.txt
 .music-tag-history.sqlite3*
+music-tag.log.*
+/build/
+/dist/
