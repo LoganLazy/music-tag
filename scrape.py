@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 from audio_tags import FIELDS, file_version, read_existing, write_all
+from history import ChangeBatch
 from library import checked_path
 from matching import assess
 from providers import fetch_lyric, search_kuwo, search_migu, search_netease, search_qq
@@ -54,7 +55,7 @@ def _missing(existing, fields):
     return [k for k in fields if not existing[k]]
 
 
-def _save(path, candidate, selected, scope, version, overwrite, lyric_options=()):
+def _save(path, candidate, selected, scope, version, overwrite, journal, lyric_options=()):
     meta = {}
     for key in selected:
         if key != "lyric":
@@ -69,7 +70,7 @@ def _save(path, candidate, selected, scope, version, overwrite, lyric_options=()
         lyric = fetch_lyric(candidate)
     if file_version(path) != version:
         raise ValueError("文件已变化，请重新扫描")
-    wrote = write_all(path, meta, lyric, overwrite=overwrite)
+    wrote = write_all(path, meta, lyric, overwrite=overwrite, journal=journal, expected_version=version)
     after = read_existing(path)
     still = _missing(after, scope)
     saved = [k for k in wrote["written"] if after[k]]
@@ -87,7 +88,7 @@ def _save(path, candidate, selected, scope, version, overwrite, lyric_options=()
             "missing": still, "written": saved, "existing": after, "version": file_version(path)}
 
 
-def apply_candidate(path, candidate, fields=None, *, overwrite=False, version=None):
+def apply_candidate(path, candidate, fields=None, *, overwrite=False, version=None, journal=None):
     """手动确认后只写勾选字段；状态反映整首歌是否已完整。"""
     try:
         current = file_version(path)
@@ -98,12 +99,12 @@ def apply_candidate(path, candidate, fields=None, *, overwrite=False, version=No
                     and (overwrite or not existing[k])]
         if not selected:
             raise ValueError("没有选中可写的字段")
-        return _save(path, candidate, selected, FIELDS, current, overwrite)
+        return _save(path, candidate, selected, FIELDS, current, overwrite, journal)
     except Exception as exc:
         return {"path": path, "status": "fail", "msg": str(exc)}
 
 
-def process_file(path, fields=FIELDS, *, dry=False, keyword=None) -> dict:
+def process_file(path, fields=FIELDS, *, dry=False, keyword=None, journal=None) -> dict:
     """自动模式从不覆盖已有值，也不写入未经确认的候选。"""
     result = {"path": path, "status": "fail", "missing": []}
     try:
@@ -124,7 +125,7 @@ def process_file(path, fields=FIELDS, *, dry=False, keyword=None) -> dict:
         best = usable[0]
         if dry:
             return dict(result, status="preview", candidate=best, msg=_description(best))
-        return _save(path, best, missing, fields, version, False,
+        return _save(path, best, missing, fields, version, False, journal,
                      lyric_options=usable[1:] if missing == ["lyric"] else ())
     except Exception as exc:
         return dict(result, msg=str(exc))
@@ -140,7 +141,7 @@ if __name__ == "__main__":
         path = checked_path(path.parent, path)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    result = process_file(path, FIELDS[:-1], dry=args.dry)
+    result = process_file(path, FIELDS[:-1], dry=args.dry, journal=ChangeBatch(Path(path).parent))
     print(f"[{result['status']}] {result['msg']}")
     if result["missing"]:
         print("缺失字段：", "、".join(result["missing"]))

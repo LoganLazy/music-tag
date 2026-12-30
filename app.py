@@ -7,6 +7,7 @@ import threading
 from urllib.parse import urlparse
 import webbrowser
 
+import history
 from audio_tags import FIELDS, file_version, read_existing
 from library import checked_path, list_audio, move_failed as api_move_failed
 from scrape import apply_candidate as api_apply, candidates, process_file
@@ -50,27 +51,38 @@ def api_pick_folder():
 _write_lock = threading.Lock()
 
 
-def dispatch(route, data):
+def dispatch(route, data) -> dict:
     if route == "/api/pick_folder":
         return api_pick_folder()
     root = data.get("dir", "")
     if route == "/api/scan":
         return api_scan(root)
+    if route == "/api/history":
+        return {"entries": history.entries(root)}
     if route == "/api/candidates":
         return api_candidates(checked_path(root, data["path"]), data.get("keyword"))
     if route == "/api/scrape" and data.get("dry") is True:
-        return process_file(checked_path(root, data["path"]), dry=True)
+        field = data.get("field")
+        if field and field not in FIELDS:
+            raise ValueError("未知标签字段")
+        result = process_file(checked_path(root, data["path"]), (field,) if field else FIELDS, dry=True)
+        if "existing" in result:
+            result["missing"] = [key for key in FIELDS if not result["existing"][key]]
+        return result
     with _write_lock:
+        if route == "/api/undo":
+            return history.undo(root, data["ids"])
+        journal = history.ChangeBatch(root, data.get("batch"))
         if route == "/api/move_failed":
-            return api_move_failed(root, data["paths"], data.get("versions", {}))
+            return api_move_failed(root, data["paths"], data.get("versions", {}), journal=journal)
         path = checked_path(root, data["path"])
         if route == "/api/scrape":
-            return process_file(path)
+            return process_file(path, journal=journal)
         if route == "/api/apply":
             if not data.get("version") or not isinstance(data.get("fields"), list):
                 raise ValueError("请先预览并选择字段")
             return api_apply(path, data["cand"], data["fields"], version=data["version"],
-                             overwrite=data.get("overwrite") is True)
+                             overwrite=data.get("overwrite") is True, journal=journal)
     raise ValueError("未知操作")
 
 

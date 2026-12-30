@@ -29,6 +29,11 @@
   input[type=checkbox] { vertical-align: middle; accent-color: #225ed6; }
   .stat { padding: 8px 20px; font-size: 13px; color: #555; background: #fff;
           border-bottom: 1px solid #eee; display: none; }
+  #tools { padding-block: 9px; color: #475266; font-size: 13px; }
+  #tools[hidden] { display: none; }
+  #tools button { margin-left: auto; color: #2253ac; background: #edf3ff; }
+  #tools select { color: #313b4a; background: white; }
+  #pause { color: #174999; background: #e9f0ff; }
   #prog { height: 4px; background: #e3e6ea; display: none; }
   #prog > div { height: 100%; width: 0; background: #2f6fed; transition: width .2s; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; }
@@ -45,12 +50,23 @@
   .st-skip { color: #555; }
   .st-run, .st-preview, .cand .src { color: #225ed6; }
   td.act button { padding: 6px 10px; font-size: 13px; }
-  #modal { border: 0; border-radius: 10px; padding: 0; width: min(720px, 96vw);
+  dialog { border: 0; border-radius: 10px; padding: 0; width: min(720px, 96vw);
            max-height: 90vh; color: inherit; }
-  #modal::backdrop { background: rgba(16, 28, 48, .48); }
-  #modal h2 { margin: 0; padding: 16px 20px; border-bottom: 1px solid #eee;
+  dialog::backdrop { background: rgba(16, 28, 48, .48); }
+  dialog h2 { margin: 0; padding: 16px 20px; border-bottom: 1px solid #eee;
               font-size: 16px; overflow-wrap: anywhere; }
-  #mClose { float: right; margin: 10px 14px; }
+  #mClose, #historyClose { float: right; margin: 10px 14px; }
+  #historyNote { padding: 12px 20px; color: #475266; background: #f5f8fe;
+                 font-size: 13px; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+  #historyList details { border-top: 1px solid #e0e6ed; }
+  #historyList summary { padding: 14px 20px; cursor: pointer; font-size: 14px; font-weight: 600; }
+  .change { display: flex; gap: 10px; align-items: center; padding: 10px 20px;
+            font-size: 13px; border-top: 1px solid #eef0f4; }
+  .change > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .change small { display: block; margin-top: 4px; color: #526072; font-size: 12px; }
+  .change button { flex: none; font-size: 13px; }
+  .change.group { background: #f8f9fb; color: #526072; }
+  .change .undone { color: #617063; }
   #mKw, #notice { padding: 10px 20px; font-size: 13px; color: #526072; overflow-wrap: anywhere; }
   #notice:empty { display: none; }
   .actions { position: sticky; bottom: 0; border-top: 1px solid #e3e6ea; justify-content: flex-end; }
@@ -90,11 +106,27 @@
   <button class="primary" id="scan">扫描</button>
   <button type="button" id="preview" disabled>批量预览</button>
   <button type="button" id="apply" class="primary" disabled>写入选中</button>
+  <button type="button" id="pause" hidden>暂停</button>
   <button type="button" id="stop" hidden>停止</button>
   <button type="button" id="retry" hidden>重试失败项</button>
   <button type="button" id="move" class="danger" hidden>移动失败项</button>
 </form>
 
+<div class="bar" id="tools" hidden>
+  <label for="fieldFilter">筛选</label>
+  <select id="fieldFilter">
+    <option value="">全部歌曲</option>
+    <option value="missing">有缺失的歌曲</option>
+    <option value="title">缺标题</option>
+    <option value="artist">缺艺术家</option>
+    <option value="album">缺专辑</option>
+    <option value="year">缺年份</option>
+    <option value="cover">缺封面</option>
+    <option value="lyric">缺歌词</option>
+  </select>
+  <span id="scope"></span>
+  <button type="button" id="historyBtn">操作历史与撤销</button>
+</div>
 <div id="prog"><div></div></div>
 <div class="stat" id="stat" role="status"></div>
 
@@ -102,6 +134,14 @@
   <div class="empty"><strong>选择音乐目录，检查缺失的标签</strong>
     支持 FLAC、MP3 和 Ogg Vorbis。扫描和预览不会修改文件。</div>
 </div>
+<div class="empty" id="noMatches" hidden>没有符合筛选条件的歌曲</div>
+
+<dialog id="historyDialog" aria-labelledby="historyTitle">
+  <button id="historyClose">关闭</button>
+  <h2 id="historyTitle">操作历史与撤销</h2>
+  <div id="historyNote" role="status"></div>
+  <div id="historyList"></div>
+</dialog>
 
 <dialog id="modal" aria-labelledby="mTitle">
   <button id="mClose">关闭</button>

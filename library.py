@@ -1,5 +1,6 @@
 """按字面路径扫描音乐库，隔离失败文件时重新检查目录边界。"""
 import os
+from contextlib import nullcontext
 from pathlib import Path
 import shutil
 import threading
@@ -48,7 +49,7 @@ def checked_path(root, path):
     return str(file)
 
 
-def move_failed(root, paths, versions):
+def move_failed(root, paths, versions, *, journal=None):
     root = _root(root)
     dest = root / FAILED_DIR_NAME
     moved, errors = [], []
@@ -66,7 +67,8 @@ def move_failed(root, paths, versions):
                 while os.path.lexists(target):
                     n += 1
                     target = dest / f"{source.stem}_{n}{source.suffix}"
-                shutil.move(str(source), str(target))
+                with journal.record(source, versions[path], target=target) if journal else nullcontext():
+                    shutil.move(str(source), str(target))
                 moved.append({"path": str(source), "target": str(target)})
             except (ValueError, OSError) as exc:
                 errors.append({"path": str(path), "msg": str(exc)})

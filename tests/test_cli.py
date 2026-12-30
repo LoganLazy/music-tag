@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from audio_tags import FIELDS
 
@@ -55,7 +55,7 @@ class CliTests(unittest.TestCase):
             with self.subTest(name=name):
                 text = self.invoke(name, self.root, "--dry")
                 self.library.list_audio.assert_called_once_with(str(self.root))
-                self.process.assert_called_once_with(str(self.song), fields, dry=True, keyword=None)
+                self.process.assert_called_once_with(str(self.song), fields, dry=True, keyword=None, journal=ANY)
                 self.assertIn("预览 1", text)
                 self.library.reset_mock()
                 self.process.reset_mock()
@@ -85,7 +85,7 @@ class CliTests(unittest.TestCase):
         self.invoke("retry_failed", self.root, "--dry")
         self.assertEqual(self.process.call_count, 3)
         self.process.assert_called_with(self.library.list_audio.return_value[-1], FIELDS,
-                                        dry=True, keyword="歌 (Live) G.E.M.")
+                                        dry=True, keyword="歌 (Live) G.E.M.", journal=ANY)
 
     def test_retry_validates_entire_manifest_before_processing(self):
         custom = self.out / "重试.json"

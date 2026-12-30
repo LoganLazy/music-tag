@@ -76,7 +76,7 @@ class WorkflowTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.path = os.path.join(tmp.name, "01.flac")
+        self.path = os.path.join(Path(tmp.name).resolve(), "01.flac")
         Path(self.path).touch()
         def stub(name):
             mock = patch.object(scrape, name)
@@ -131,6 +131,15 @@ class WorkflowTest(unittest.TestCase):
         self.search_netease.return_value = [dict(HIT, source="网易云")]
         result = scrape.process_file(self.path, ("year",), dry=True)
         self.assertEqual(result["candidate"]["source"], "网易云")
+
+    def test_filtered_preview_matches_only_requested_field_but_keeps_all_missing(self):
+        self.search_qq.return_value = [dict(HIT, album_img="")]
+        self.search_netease.return_value = [dict(HIT, source="网易云")]
+        result = app.dispatch("/api/scrape", {"dir": str(Path(self.path).parent), "path": self.path,
+                                              "dry": True, "field": "cover"})
+        self.assertEqual(result["candidate"]["source"], "网易云")
+        self.assertEqual(result["missing"], ["album", "year", "cover", "lyric"])
+        self.write_all.assert_not_called()
 
     def test_only_a_clean_no_match_offers_move(self):
         self.search_qq.return_value = []

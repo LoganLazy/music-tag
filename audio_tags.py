@@ -1,7 +1,14 @@
 """FLAC、MP3 和 Ogg Vorbis 共用的标签读取与增量写入。"""
 import base64
+from contextlib import nullcontext
+import hashlib
 from io import BytesIO
+import json
+import os
 from pathlib import Path
+import shutil
+import stat
+import tempfile
 
 import mutagen
 from mutagen.flac import FLAC, Picture
@@ -76,6 +83,129 @@ def read_existing(path):
     return _existing(audio, _pictures(audio))
 
 
+_UNDO_FRAMES = tuple(frame.__name__ for frame in _ID3_TEXT.values()) + ("APIC", "USLT")
+
+
+def _comment_keys(audio):
+    keys = ("title", "artist", "album", "date", "lyrics")
+    return keys + ("metadata_block_picture",) if isinstance(audio, OggVorbis) else keys
+
+
+def _tag_payload(audio):
+    # 只保存写入涉及的帧；用 ID3 自身编码保留多值、语言、描述和二进制图片。
+    if isinstance(audio, MP3):
+        if audio.tags is None:
+            return b""
+        tags = ID3()
+        for key in _UNDO_FRAMES:
+            tags.setall(key, audio.tags.getall(key))
+        buf = BytesIO()
+        tags.save(buf, padding=lambda _: 0)
+        return buf.getvalue()
+
+    pictures = []
+    if isinstance(audio, FLAC):
+        pictures = [base64.b64encode(p.write()).decode("ascii") for p in audio.pictures]
+    values = None if audio.tags is None else [audio.get(key, []) for key in _comment_keys(audio)]
+    return json.dumps([values, pictures], ensure_ascii=False).encode()
+
+
+def _snapshot_digest(path, payload):
+    digest = hashlib.sha256(b"tags-v1\0" + os.fsencode(Path(path).absolute()) + b"\0")
+    digest.update(payload)
+    return digest.digest()
+
+
+def snapshot_tags(path) -> bytes:
+    """快照绑定原路径，摘要用于检测损坏和串档。"""
+    payload = _tag_payload(_open(path))
+    return _snapshot_digest(path, payload) + payload
+
+
+def _apply_payload(audio, payload):
+    if isinstance(audio, MP3):
+        tags = ID3(BytesIO(payload)) if payload else ID3()
+        if audio.tags is None:
+            audio.add_tags()
+        for key in _UNDO_FRAMES:
+            audio.tags.setall(key, tags.getall(key))
+        no_tags = not payload
+    else:
+        values, pictures = json.loads(payload)
+        if isinstance(audio, FLAC):
+            audio.clear_pictures()
+            for data in pictures:
+                audio.add_picture(Picture(base64.b64decode(data, validate=True)))
+        if audio.tags is None and values is not None:
+            audio.add_tags()
+        if audio.tags is not None:
+            for i, key in enumerate(_comment_keys(audio)):
+                if values is not None and values[i]:
+                    audio[key] = values[i]
+                elif key in audio:
+                    del audio[key]
+        no_tags = values is None
+    if no_tags and audio.tags is not None:
+        if audio.tags:
+            raise ValueError("文件包含额外标签，无法安全撤销")
+        audio.delete()
+    else:
+        audio.save()
+
+
+def _replace_audio(path, tmp):
+    if os.name == "nt":
+        # ReplaceFileW 会保留目标文件的 ACL 和额外命名数据流；普通 rename 不会。
+        import ctypes
+        from ctypes import wintypes
+        replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+        replace.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                            wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID)
+        replace.restype = wintypes.BOOL
+        if not replace(str(path), str(tmp), None, 0, None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+    else:
+        shutil.copystat(path, tmp)
+        tmp.replace(path)
+
+
+def restore_tags(path, snapshot: bytes, expected_version: str) -> None:
+    """在同目录副本上恢复并回读校验，最后再替换原文件。"""
+    path = Path(path)
+
+    def check_version():
+        if path.is_symlink() or file_version(path) != expected_version:
+            raise ValueError("文件已变化，请重新扫描")
+        if path.stat().st_nlink > 1:
+            raise ValueError("文件存在硬链接，无法安全替换")
+
+    check_version()
+    payload = snapshot[32:]
+    if snapshot[:32] != _snapshot_digest(path, payload):
+        raise ValueError("标签快照损坏或不属于该文件")
+    mode = path.stat().st_mode
+    if not stat.S_ISREG(mode) or not mode & 0o222:
+        raise PermissionError("文件不可写")
+    # 临时文件不使用音乐扩展名，避免被并发扫描收录。
+    kind = _FORMATS[path.suffix.lower()]
+    fd, name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as dest, path.open("r+b") as source:
+            shutil.copyfileobj(source, dest)
+        audio = kind(tmp)
+        check_version()
+        _apply_payload(audio, payload)
+        if _tag_payload(kind(tmp)) != payload:
+            raise ValueError("撤销后标签校验失败")
+        tmp.chmod(stat.S_IMODE(mode))
+        check_version()
+        _replace_audio(path, tmp)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _download_cover(url):
     data = bytearray()
     with requests.get(url, stream=True, timeout=15) as response:
@@ -125,9 +255,13 @@ def _replace_cover(audio, pictures, cover):
         ]
 
 
-def write_all(path, meta, lyric=None, *, overwrite=False):
+def write_all(path, meta, lyric=None, *, overwrite=False, journal=None, expected_version=None):
     """默认只补缺失字段；封面下载失败不阻止保存其他字段。"""
     version = file_version(path)
+    if Path(path).stat().st_nlink > 1:
+        raise ValueError("文件存在硬链接，写入会影响其他路径")
+    if expected_version is not None and version != expected_version:
+        raise ValueError("文件已变化，请重新扫描")
     audio = _open(path)
     pictures = _pictures(audio)
     existing = _existing(audio, pictures)
@@ -167,5 +301,6 @@ def write_all(path, meta, lyric=None, *, overwrite=False):
         # 下载封面可能耗时数秒，不要拿旧的内存标签覆盖外部修改。
         if file_version(path) != version:
             raise ValueError("文件已变化，请重新扫描")
-        audio.save()
+        with journal.record(path, version, written) if journal else nullcontext():
+            audio.save()
     return {"written": written, "errors": errors}

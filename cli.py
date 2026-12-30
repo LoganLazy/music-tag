@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from audio_tags import FIELDS
+from history import ChangeBatch
 from library import checked_path, list_audio
 from scrape import process_file
 
@@ -58,10 +59,12 @@ def run(description, fields=FIELDS, *, allow_file=False, report=False, retry=Fal
     stats = Counter()
     failed = []
     log = []
+    journal = ChangeBatch(root)
     print(f"目录：{root}，共 {len(files)} 首" + ("（仅预览）" if args.dry else ""))
     for i, path in enumerate(files, 1):
         rel = Path(path).relative_to(root).as_posix()
-        result = process_file(path, fields, dry=args.dry, keyword=_retry_keyword(path) if retry else None)
+        result = process_file(path, fields, dry=args.dry, keyword=_retry_keyword(path) if retry else None,
+                              journal=journal)
         status = result["status"]
         stats[status] += 1
         line = f"[{i}/{len(files)}] {LABELS[status]}  {rel}  {result['msg']}"
