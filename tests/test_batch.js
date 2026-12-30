@@ -22,7 +22,20 @@ function page() {
     return nodes.get(id);
   }
   const calls = [];
+  const tasks = new Map();
+  const TaskStore = {
+    async list() { return [...tasks.values()]; },
+    async begin(job) { tasks.set(job.id, job); },
+    async load(id) { return tasks.get(id); },
+    reconcile: vm.runInNewContext(readFileSync(join(__dirname, "..", "tasks.js"), "utf8")
+      + "\nTaskStore.reconcile"),
+    async complete(id, path, result) {
+      tasks.get(id).rows.find(row => row.path === path).result = result;
+    },
+    async remove(id) { tasks.delete(id); }
+  };
   const context = vm.createContext({
+    TaskStore,
     document: {getElementById: get, createElement: element}, crypto: {randomUUID}, confirm: () => true,
     fetch: (url, {body}) => new Promise(resolve => {
       const data = JSON.parse(body);
@@ -36,7 +49,7 @@ function page() {
   run(`renderRow = () => {}; root = "库";
     items = [["year", "cover"], ["year"], ["cover"]].map((missing, i) =>
       ({path: "file" + i, missing, selected: true, status: "preview", row: {}, candidate: {}, version: "v"}))`);
-  return {get, calls, run};
+  return {get, calls, run, tasks};
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -45,6 +58,7 @@ test("按字段写入时不处理隐藏行，也不写其他缺失字段", async
   const {get, calls, run} = page();
   get("fieldFilter").value = "cover";
   const done = run('run(() => batch("apply"))');
+  await flush();
   assert.deepEqual(calls[0].data.fields, ["cover"]);
   calls[0].finish();
   await flush();
@@ -57,44 +71,104 @@ test("按字段写入时不处理隐藏行，也不写其他缺失字段", async
   assert.equal(get("apply").disabled, true);
 });
 
-test("暂停会等当前请求完成，继续不重复处理", async () => {
-  const {get, calls, run} = page();
+test("预览并发上限为三，暂停等在途请求完成，继续不重复处理", async () => {
+  const {get, calls, run, tasks} = page();
+  run('items.push({...items[0],path:"file3"})');
   const done = run('run(() => batch("preview"))');
+  await flush();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].data.version, "v");
   get("pause").onclick();
+  calls[2].finish();
   calls[0].finish();
   await flush();
-  assert.equal(calls.length, 1);
-  assert.equal(get("fieldFilter").disabled, true);
-  assert.match(get("stat").textContent, /已暂停/);
-  get("pause").onclick();
-  await flush();
-  assert.equal(calls[1].data.path, "file1");
+  assert.equal(calls.length, 3);
   calls[1].finish();
   await flush();
-  calls[2].finish();
+  assert.equal(get("fieldFilter").disabled, true);
+  assert.match(get("stat").textContent, /已暂停/);
+  assert.equal([...tasks.values()][0].rows.filter(row => row.result).length, 3);
+  get("pause").onclick();
+  await flush();
+  assert.equal(calls[3].data.path, "file3");
+  calls[3].finish();
   await done;
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
+  assert.equal(tasks.size, 0);
   assert.equal(get("scan").disabled, false);
   assert.equal(get("pause").hidden, true);
 });
 
+test("恢复后部分写入、再暂停和再次继续均保留未勾选项与原批次", async () => {
+  const {get, calls, run, tasks} = page();
+  const id = randomUUID();
+  const rows = [0, 1, 2].map(i => ({path: "file" + i, version: "v", candidate: {title: "歌"}}));
+  tasks.set(id, {id, dir: "库", mode: "apply", filter: "", field: "", rows});
+  run("render = () => { for (const it of items) it.row = {}; }");
+  const recovery = run(`run(() => restoreTask("${id}"))`);
+  await flush();
+  calls[0].finish({dir: "库", items: rows.map(r => ({path: r.path, version: "v", missing: ["title"]}))});
+  await recovery;
+  assert.equal(calls.length, 1);
+  run("items[1].selected = items[2].selected = false");
+  const partial = get("apply").onclick();
+  await flush();
+  calls[1].finish({status: "ok", missing: [], version: "v2"});
+  await partial;
+  assert.ok(tasks.has(id));
+  run("items[1].selected = items[2].selected = true");
+  const next = get("apply").onclick();
+  await flush();
+  get("stop").onclick();
+  calls[2].finish({status: "ok", missing: [], version: "v2"});
+  await next;
+  assert.ok(tasks.has(id));
+  const last = get("apply").onclick();
+  await flush();
+  calls[3].finish({status: "ok", missing: [], version: "v2"});
+  await last;
+  assert.deepEqual(calls.slice(1).map(call => call.data.batch), [id, id, id]);
+  assert.equal(tasks.size, 0);
+});
+
+test("查重后写入改变文件，不再导出旧的完全相同判断", () => {
+  const {run} = page();
+  run(`items[0].groups = items[1].groups = ["完全相同 #1"];
+       update(items[0], {status:"ok", written:["year"], version:"new"})`);
+  assert.doesNotMatch(run("reportCsv()"), /完全相同/);
+});
+
 test("暂停时停止，剩余项目不发请求，下一轮可启动", async () => {
-  const {get, calls, run} = page();
+  const {get, calls, run, tasks} = page();
   get("fieldFilter").value = "cover";
-  const done = run('run(() => batch("preview"))');
-  assert.equal(calls[0].data.field, "cover");
+  const done = run('run(() => batch("apply"))');
+  await flush();
+  assert.deepEqual(calls[0].data.fields, ["cover"]);
   get("pause").onclick();
   calls[0].finish();
   await flush();
   get("stop").onclick();
   await done;
   assert.equal(calls.length, 1);
+  assert.equal(tasks.size, 1);
   assert.equal(get("fieldFilter").disabled, false);
   assert.equal(get("pause").hidden, true);
   const next = run('run(() => batch("preview"))');
+  await flush();
   assert.equal(calls[1].data.path, "file2");
+  assert.equal(calls[1].data.field, "cover");
   calls[1].finish();
   await next;
+});
+
+test("CSV 使用当前可见行，转义换行、双引号及公式前缀", () => {
+  const {get, run} = page();
+  get("fieldFilter").value = "year";
+  const text = run(`items[0].rel = '=公式"名,\\n'; items[1].rel = '甲'; items[2].rel = '隐藏行'; reportCsv()`);
+  assert.equal(text[0], "\ufeff");
+  assert.ok(text.includes(`"'=公式""名,\n"`));
+  assert.match(text, /甲/);
+  assert.doesNotMatch(text, /隐藏行/);
 });
 
 test("关闭历史后丢弃迟到结果，整批撤销只发送本批未撤销的编号", async () => {

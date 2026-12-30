@@ -8,6 +8,28 @@ from history import ChangeBatch
 from library import checked_path
 from matching import assess
 from providers import fetch_lyric, search_kuwo, search_migu, search_netease, search_qq
+from search_cache import SearchCache
+
+
+SOURCES = ["QQ音乐", "网易云", "咪咕", "酷我"]
+_LYRIC_SOURCES = ("QQ音乐", "网易云")
+_cache = SearchCache()
+
+
+def clear_search_cache():
+    _cache.clear()
+
+
+def validate_sources(sources):
+    if sources is None:
+        return list(SOURCES)
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("请选择至少一个数据源")
+    if any(name not in SOURCES for name in sources):
+        raise ValueError("未知数据源")
+    if len(set(sources)) != len(sources):
+        raise ValueError("数据源重复")
+    return sources.copy()
 
 
 def parse_name(path):
@@ -18,30 +40,35 @@ def parse_name(path):
 
 def _offers(song, key):
     if key == "lyric":
-        return bool(song.get("id")) and song.get("source") in ("QQ音乐", "网易云")
+        return bool(song.get("id")) and song.get("source") in _LYRIC_SOURCES
     value = str(song.get("album_img" if key == "cover" else key) or "").strip()
     return bool(re.fullmatch(r"[0-9]{4}", value)) if key == "year" else bool(value)
 
 
-def candidates(path, existing, keyword=None, *, manual=False, missing=()):
+def candidates(path, existing, keyword=None, *, manual=False, missing=(), sources=None, refresh=False):
+    sources = validate_sources(sources)
     artist, title = parse_name(path)
     local = dict(existing, title=existing["title"] or title, artist=existing["artist"] or artist,
                  filename_title=title)
     keyword = (keyword or "").strip() or f"{local['title']} {local['artist']}".strip()
     if not keyword:
         raise ValueError("缺少搜索关键词")
+    providers = {"QQ音乐": search_qq, "网易云": search_netease, "咪咕": search_migu, "酷我": search_kuwo}
+
+    # 手动一次提交所有源；自动按优先级逐一提交，可提前停止。
+    queries = ((source, _cache.submit(source, keyword, providers[source], refresh=refresh))
+               for source in sources)
     results, errors = [], []
-    for search, source in ((search_qq, "QQ音乐"), (search_netease, "网易云"),
-                           (search_migu, "咪咕"), (search_kuwo, "酷我")):
+    for i, (source, query) in enumerate(list(queries) if manual else queries):
         try:
-            matches = [dict(song, **assess(local, song)) for song in search(keyword)[:5]]
+            # 按实际查询的来源排序和取歌词，不依赖结果里的显示名。
+            matches = [dict(song, source=source, **assess(local, song)) for song in query.result()]
         except Exception as exc:
             errors.append(f"{source}: {exc}")
-            continue
-        results.extend(matches)
+        else:
+            results.extend(matches)
         if not manual and any(s["confident"] and any(_offers(s, k) for k in missing) for s in results):
-            # 只补歌词时同时保留另一主力源的可信备选。
-            if missing != ["lyric"] or source != "QQ音乐":
+            if tuple(missing) != ("lyric",) or not any(s in _LYRIC_SOURCES for s in sources[i + 1:]):
                 break
     results.sort(key=lambda s: (s["confident"], s["score"]), reverse=True)
     return {"keyword": keyword, "candidates": results, "errors": errors}
@@ -55,14 +82,17 @@ def _missing(existing, fields):
     return [k for k in fields if not existing[k]]
 
 
-def _save(path, candidate, selected, scope, version, overwrite, journal, lyric_options=()):
+def _save(path, candidate, selected, scope, version, overwrite, journal, lyric_options=(),
+          *, preview_lyric=None):
     meta = {}
     for key in selected:
         if key != "lyric":
             name = "album_img" if key == "cover" else key
             if candidate.get(name):
                 meta[name] = candidate[name]
-    lyric = fetch_lyric(candidate) if "lyric" in selected else ""
+    lyric = ""
+    if "lyric" in selected:
+        lyric = preview_lyric if isinstance(preview_lyric, str) else fetch_lyric(candidate)
     for alternative in lyric_options:
         if lyric:
             break
@@ -88,7 +118,8 @@ def _save(path, candidate, selected, scope, version, overwrite, journal, lyric_o
             "missing": still, "written": saved, "existing": after, "version": file_version(path)}
 
 
-def apply_candidate(path, candidate, fields=None, *, overwrite=False, version=None, journal=None):
+def apply_candidate(path, candidate, fields=None, *, overwrite=False, version=None, journal=None,
+                    preview_lyric=None):
     """手动确认后只写勾选字段；状态反映整首歌是否已完整。"""
     try:
         current = file_version(path)
@@ -99,13 +130,16 @@ def apply_candidate(path, candidate, fields=None, *, overwrite=False, version=No
                     and (overwrite or not existing[k])]
         if not selected:
             raise ValueError("没有选中可写的字段")
-        return _save(path, candidate, selected, FIELDS, current, overwrite, journal)
+        return _save(path, candidate, selected, FIELDS, current, overwrite, journal,
+                     preview_lyric=preview_lyric)
     except Exception as exc:
         return {"path": path, "status": "fail", "msg": str(exc)}
 
 
-def process_file(path, fields=FIELDS, *, dry=False, keyword=None, journal=None) -> dict:
+def process_file(path, fields=FIELDS, *, dry=False, keyword=None, journal=None,
+                 sources=None, refresh=False) -> dict:
     """自动模式从不覆盖已有值，也不写入未经确认的候选。"""
+    sources = validate_sources(sources)
     result = {"path": path, "status": "fail", "missing": []}
     try:
         version = file_version(path)
@@ -114,7 +148,7 @@ def process_file(path, fields=FIELDS, *, dry=False, keyword=None, journal=None) 
         result.update(existing=existing, version=version, missing=missing)
         if not missing:
             return dict(result, status="skip", msg="已完整")
-        search = candidates(path, existing, keyword, missing=missing)
+        search = candidates(path, existing, keyword, missing=missing, sources=sources, refresh=refresh)
         if not search["candidates"]:
             return dict(result, msg="；".join(search["errors"]) or "无匹配", movable=not search["errors"])
         usable = [s for s in search["candidates"] if s["confident"] and any(_offers(s, k) for k in missing)]
@@ -122,6 +156,8 @@ def process_file(path, fields=FIELDS, *, dry=False, keyword=None, journal=None) 
             best = search["candidates"][0]
             reason = "候选没有可补字段" if best["confident"] else best["reason"]
             return dict(result, status="review", msg=reason, candidate=best)
+        # 只补歌词可能同时命中多源；优先级先于同源内的分数。
+        usable.sort(key=lambda s: sources.index(s["source"]))
         best = usable[0]
         if dry:
             return dict(result, status="preview", candidate=best, msg=_description(best))

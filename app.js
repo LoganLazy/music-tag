@@ -5,6 +5,17 @@ const fields = {title: "标题", artist: "艺术家", album: "专辑", year: "�
 const labels = {ok: "完成", partial: "部分", skip: "跳过", review: "待确认", fail: "失败", preview: "可写入"};
 let root = "", items = [], busy = false, modal = null;
 let stopping = false, pauseRequested = false, resume = null;
+const defaultSources = ["QQ音乐", "网易云", "咪咕", "酷我"];
+let sources = readSources(), activeWrite = null;
+
+function readSources() {
+  try {
+    const order = JSON.parse(localStorage.getItem("music-tag.sources"));
+    if (Array.isArray(order) && order.length && order.every(name => defaultSources.includes(name))
+        && new Set(order).size === order.length) return order;
+  } catch { /* 浏览器禁用存储时仍能使用默认来源。 */ }
+  return [...defaultSources];
+}
 
 async function post(route, body) {
   const response = await fetch("/api/" + route, {
@@ -37,14 +48,20 @@ function fieldScope() {
 
 function visible(it) {
   const filter = $("fieldFilter").value;
+  if (filter === "duplicates") return !!it.groups?.length;
   return !filter || (filter === "missing" ? it.missing.length > 0 : it.missing.includes(filter));
 }
 
 function controls() {
   const locked = busy || !!modal;
-  for (const name of ["dir", "pick", "scan", "fieldFilter", "historyBtn"]) $(name).disabled = locked;
-  $("tools").hidden = !root;
+  for (const name of ["dir", "pick", "scan", "fieldFilter", "historyBtn", "sourcesBtn", "tasksBtn"]) {
+    $(name).disabled = locked;
+  }
+  $("tools").hidden = $("historyBtn").hidden = !root;
+  $("batchBar").hidden = !items.length;
   const shown = items.filter(visible);
+  $("duplicates").disabled = locked || !items.length;
+  $("csv").disabled = locked || !shown.length;
   const key = fieldScope();
   $("scope").textContent = `显示 ${shown.length} / ${items.length} 首` + (key ? ` · 批量只补${fields[key]}` : "");
   $("noMatches").hidden = !items.length || !!shown.length;
@@ -86,7 +103,29 @@ function renderRow(it) {
   choose.checked = !!it.selected;
   choose.onchange = () => { it.selected = choose.checked; controls(); };
   cell(row, "").append(choose);
-  cell(row, it.rel).title = it.path;
+  const track = cell(row, "", "song");
+  track.title = it.path;
+  const line = document.createElement("div");
+  line.className = "track";
+  const format = document.createElement("span");
+  format.className = "codec";
+  format.textContent = it.rel.split(".").pop().toUpperCase();
+  const text = document.createElement("div");
+  const name = document.createElement("strong");
+  name.textContent = it.existing?.title || it.rel;
+  const details = document.createElement("small");
+  const seconds = it.existing?.duration;
+  const time = seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : "";
+  details.textContent = [it.existing?.artist, time, it.existing?.title && it.rel].filter(Boolean).join(" · ");
+  text.append(name, details);
+  line.append(format, text);
+  track.append(line);
+  for (const group of it.groups || []) {
+    const badge = document.createElement("span");
+    badge.className = "tag duplicate";
+    badge.textContent = group;
+    text.append(badge);
+  }
   const tags = cell(row, it.error ? "无法读取" : it.missing.length ? "" : "✓ 完整",
                     it.error || it.missing.length ? "" : "ok-badge");
   for (const key of it.missing) {
@@ -95,8 +134,9 @@ function renderRow(it) {
     tag.textContent = fields[key];
     tags.append(tag);
   }
-  const msg = it.error || [labels[it.status], it.msg].filter(Boolean).join(" · ");
-  const status = cell(row, msg, "st-" + (it.error ? "fail" : it.status));
+  const msg = it.error || [labels[it.status], it.msg].filter(Boolean).join(" · ")
+    || (it.missing.length ? "待预览" : "无需补全");
+  const status = cell(row, msg, "st-" + (it.error ? "fail" : it.status || "wait"));
   if (it.candidate) {
     const detail = it.msg === it.candidate.reason ? it.candidate.title : it.candidate.reason;
     status.append(document.createElement("br"), `${it.candidate.score} 分 · ${detail}`);
@@ -111,9 +151,9 @@ function render() {
     wrap.innerHTML = '<div class="empty">该目录中没有可处理的音频文件</div>';
     return;
   }
-  wrap.innerHTML = `<table><thead><tr><th style="width:38px">选</th><th>文件</th>
-    <th style="width:25%">缺失字段</th><th style="width:32%">状态与候选</th>
-    <th style="width:104px">操作</th></tr></thead><tbody></tbody></table>`;
+  wrap.innerHTML = `<table><thead><tr><th>选</th><th>歌曲与文件</th>
+    <th style="width:24%">缺失字段</th><th style="width:30%">状态与候选</th>
+    <th style="width:114px">操作</th></tr></thead><tbody></tbody></table>`;
   const body = wrap.querySelector("tbody");
   for (const it of items) {
     it.row = body.insertRow();
@@ -144,6 +184,8 @@ async function scan(dir) {
   if (!dir) return;
   root = "";
   items = [];
+  activeWrite = null;
+  $("duplicateOption").disabled = true;
   $("fieldFilter").value = "";
   $("tools").hidden = true;
   $("noMatches").hidden = true;
@@ -159,20 +201,271 @@ async function scan(dir) {
 }
 
 function update(it, result) {
+  if (it.groups?.length && (result.written?.length || result.stale)) invalidateDuplicates();
   Object.assign(it, result, {selected: result.status === "preview", candidate: result.candidate,
                              movable: result.movable === true});
   renderRow(it);
 }
 
-async function batch(mode) {
+function invalidateDuplicates() {
+  // 保留当前筛选的文件集合，不把写入范围扩大到整个目录。
+  for (const it of items) {
+    if (!it.groups?.length || it.groups[0] === "待重新查重") continue;
+    it.groups = ["待重新查重"];
+    renderRow(it);
+  }
+}
+
+function reportCsv() {
+  const rows = [["相对路径", "标题", "艺术家", "专辑", "年份", "时长（秒）", "缺失字段", "状态",
+                 "说明", "候选标题", "候选艺术家", "来源", "评分", "重复分组"]];
+  for (const it of items.filter(visible)) {
+    const tag = it.existing || {}, song = it.candidate || {};
+    rows.push([it.rel, tag.title, tag.artist, tag.album, tag.year, tag.duration,
+      it.missing.map(k => fields[k]).join("、"),
+      it.error ? "读取失败" : labels[it.status] || (it.missing.length ? "待预览" : "完整"),
+      it.error || it.msg, song.title, song.artist, song.source, song.score, it.groups?.join("、")]);
+  }
+  function quote(value) {
+    let text = String(value ?? "");
+    if (/^\s*[=+\-@]|^[\t\r\n]/.test(text)) text = "'" + text;
+    return `"${text.replaceAll('"', '""')}"`;
+  }
+  return "\ufeff" + rows.map(row => row.map(quote).join(",")).join("\r\n") + "\r\n";
+}
+
+function exportReport() {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([reportCsv()], {type: "text/csv;charset=utf-8"}));
+  link.download = `音乐库整理-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function openExtra(title, note) {
+  if (busy || modal) return null;
+  modal = {};
+  controls();
+  $("extraTitle").textContent = title;
+  $("extraNote").textContent = note;
+  $("extraList").replaceChildren();
+  $("extraDialog").showModal();
+  return modal;
+}
+
+function closeExtra() {
+  if (modal?.saving) return;
+  modal = null;
+  $("extraDialog").close();
+  controls();
+}
+
+function extraRow(text, detail = "", group = false) {
+  const row = document.createElement("div");
+  row.className = group ? "change group" : "change";
+  const info = document.createElement("span");
+  info.textContent = text;
+  if (detail) {
+    const small = document.createElement("small");
+    small.textContent = detail;
+    info.append(small);
+  }
+  row.append(info);
+  $("extraList").append(row);
+  return row;
+}
+
+function editSources() {
+  const session = openExtra("数据源优先级", "自动匹配按顺序查询。手动匹配并行搜索启用的来源，同分时按此顺序排列。");
+  if (!session) return;
+  const order = [...sources, ...defaultSources.filter(s => !sources.includes(s))];
+  const enabled = new Set(sources);
+  function renderSources() {
+    $("extraList").replaceChildren();
+    order.forEach((name, index) => {
+      const row = extraRow("");
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = enabled.has(name);
+      box.onchange = () => box.checked ? enabled.add(name) : enabled.delete(name);
+      label.append(box, name);
+      row.replaceChildren(label);
+      for (const [step, text] of [[-1, "上移"], [1, "下移"]]) {
+        const to = index + step;
+        const move = button(row, text, () => {
+          [order[index], order[to]] = [order[to], order[index]];
+          renderSources();
+        });
+        move.setAttribute("aria-label", `${name}${text}`);
+        move.disabled = to < 0 || to >= order.length;
+      }
+    });
+    const actions = extraRow("搜索缓存", "最多 512 条，5 分钟后过期。", true);
+    button(actions, "清空缓存", async () => {
+      try {
+        await post("clear_cache", {});
+        if (session === modal) $("extraNote").textContent = "已清空搜索缓存。";
+      } catch (err) {
+        if (session === modal) $("extraNote").textContent = err.message;
+      }
+    });
+    button(actions, "保存", () => {
+      if (!enabled.size) {
+        $("extraNote").textContent = "请至少启用一个数据源。";
+        return;
+      }
+      sources = order.filter(name => enabled.has(name));
+      try {
+        localStorage.setItem("music-tag.sources", JSON.stringify(sources));
+      } catch {
+        taskNotice("浏览器不允许本地存储，数据源设置仅对当前页面有效。");
+      }
+      closeExtra();
+      stat("下次查询顺序：" + sources.join(" → "));
+    }, true);
+  }
+  renderSources();
+}
+
+async function duplicates() {
+  const session = openExtra("重复歌曲检查", "正在只读检查整个目录，较大的音乐库可能需要一些时间…");
+  if (!session) return;
+  try {
+    const data = await post("duplicates", {dir: root});
+    if (modal !== session) return;
+    const byPath = new Map(items.map(it => [it.path, it]));
+    for (const it of items) it.groups = [];
+    const groupNames = {exact: "完全相同", possible: "疑似重复"};
+    data.groups.forEach(({kind, paths}, index) => {
+      const label = `${groupNames[kind]} #${index + 1}`;
+      extraRow(label, `${paths.length} 首`, true);
+      for (const path of paths) {
+        const it = byPath.get(path);
+        if (it) it.groups.push(label);
+        extraRow(it?.rel || path);
+      }
+    });
+    if (data.errors.length) {
+      extraRow("读取失败", "", true);
+      for (const error of data.errors) extraRow(byPath.get(error.path)?.rel || error.path, error.msg);
+    }
+    $("extraNote").textContent = `共 ${data.groups.length} 组 · 读取失败 ${data.errors.length} 首。` +
+      "完全相同按文件内容判断；疑似重复只供核对，不会自动移动或删除。";
+    $("duplicateOption").disabled = !data.groups.length;
+    if (data.groups.length) {
+      const actions = extraRow("检查结果可导出为 CSV", "", true);
+      button(actions, "只看重复歌曲", () => {
+        closeExtra();
+        $("fieldFilter").value = "duplicates";
+        $("fieldFilter").onchange();
+      }, true);
+    } else if ($("fieldFilter").value === "duplicates") {
+      $("fieldFilter").value = "";
+    }
+    render();
+  } catch (err) {
+    if (modal === session) $("extraNote").textContent = "检查失败：" + err.message;
+  }
+}
+
+function taskNotice(text) {
+  $("taskNotice").hidden = !text;
+  $("taskNotice").textContent = text;
+}
+
+async function refreshTasks() {
+  try {
+    const jobs = await TaskStore.list();
+    $("taskCount").hidden = !jobs.length;
+    $("taskCount").textContent = String(jobs.length);
+    taskNotice(jobs.length ? `有 ${jobs.length} 个未完成任务，可从右上方重新核对并继续。` : "");
+    return jobs;
+  } catch {
+    taskNotice("当前浏览器无法读取断点，任务进度仅在本页有效。");
+    return [];
+  }
+}
+
+async function showTasks() {
+  const session = openExtra("未完成任务", "恢复时先重扫原目录，不会自动写入。");
+  if (!session) return;
+  const jobs = await refreshTasks();
+  if (modal !== session) return;
+  if (!jobs.length) $("extraNote").textContent = "没有可恢复的任务。";
+  const names = {preview: "批量预览", retry: "重试失败项", apply: "写入选中"};
+  for (const job of jobs) {
+    const row = extraRow(job.dir, `${names[job.mode]} · ${fields[job.field] || "全部缺项"} · ` +
+      `${job.done}/${job.total} 首 · ${new Date(job.updated).toLocaleString()}`);
+    button(row, "移除", async () => {
+      if (session.saving || !confirm("仅移除此任务进度，不撤销已保存的标签。确定移除？")) return;
+      try {
+        await TaskStore.remove(job.id);
+        if (activeWrite?.id === job.id) activeWrite = null;
+        row.remove();
+        const remaining = await refreshTasks();
+        if (!remaining.length && session === modal) $("extraNote").textContent = "没有可恢复的任务。";
+      } catch (err) {
+        if (session === modal) $("extraNote").textContent = err.message;
+      }
+    });
+    button(row, "恢复任务", () => {
+      closeExtra();
+      run(() => restoreTask(job.id));
+    }, true);
+  }
+}
+
+async function restoreTask(id) {
+  const job = await TaskStore.load(id);
+  await scan(job.dir);
+  const {completed, remaining, changed} = TaskStore.reconcile(job, items);
+  $("fieldFilter").value = job.filter === "duplicates" ? "" : job.filter;
+  for (const it of items) it.row.hidden = !visible(it);
+  for (const {item, result} of completed) update(item, result);
+  const notice = `恢复 ${completed.length} 首 · 未处理 ${remaining.length} 首 · 变动或缺失 ${changed.length} 首`;
+  if (job.mode === "apply") {
+    for (const {item, row} of remaining) {
+      update(item, {status: "preview", candidate: row.candidate, msg: row.candidate.title});
+    }
+    if (remaining.length) activeWrite = {id, pending: new Set(remaining.map(r => r.item.path))};
+    stat(notice + (remaining.length ? " · 请核对后点击「写入选中」" : ""));
+  } else if (remaining.length) {
+    await batch(job.mode, job, remaining.map(r => r.item));
+    stat(`${notice} · ${$("stat").textContent}`);
+  } else {
+    stat(notice);
+  }
+  if (!remaining.length) {
+    await TaskStore.remove(id);
+    await refreshTasks();
+  }
+}
+
+async function batch(mode, saved = null, pending = null) {
   const writing = mode === "apply";
   const field = fieldScope();
-  const targets = items.filter(visible).filter(it => writing ? it.selected :
+  const targets = pending || items.filter(visible).filter(it => writing ? it.selected :
     mode === "retry" ? it.status === "fail" : it.missing.length);
   if (!targets.length) return;
   const dir = root;
-  const batchId = writing ? crypto.randomUUID() : null;
+  if (!writing || !targets.every(it => activeWrite?.pending.has(it.path))) activeWrite = null;
+  const batchId = saved?.id || activeWrite?.id || crypto.randomUUID();
+  const order = saved?.sources || sources;
   stopping = false;
+  let checkpoint = true;
+  if (!saved && !activeWrite) {
+    const rows = targets.map(({path, version, missing, candidate}) =>
+      ({path, version, missing, candidate: writing ? candidate : undefined}));
+    try {
+      await TaskStore.begin({id: batchId, dir, mode, field, filter: $("fieldFilter").value,
+                             sources: order, rows});
+      if (writing) activeWrite = {id: batchId, pending: new Set(rows.map(row => row.path))};
+    } catch {
+      checkpoint = false;
+      taskNotice("浏览器无法保存进度，本次任务仅在当前页面有效。");
+    }
+  }
   $("pause").hidden = false;
   $("pause").disabled = false;
   $("pause").textContent = "暂停";
@@ -181,8 +474,37 @@ async function batch(mode) {
   $("prog").style.display = "block";
   const bar = $("prog").firstElementChild;
   bar.style.width = "0%";
-  let done = 0;
-  for (const it of targets) {
+  let done = 0, interrupted = "";
+  const width = writing ? 1 : 3;
+  async function process(it) {
+    const path = it.path;
+    let result;
+    try {
+      result = writing
+        ? await post("apply", {dir, path, cand: it.candidate, version: it.version, batch: batchId,
+                               fields: field ? [field] : it.missing})
+        : await post("scrape", {dir, path, version: it.version, dry: true, field,
+                                sources: order, refresh: mode === "retry"});
+    } catch (err) {
+      // 断线不等于写入失败，保留断点，重扫核对版本后再让用户确认。
+      interrupted = err.message;
+      update(it, {status: "review", msg: `${err.message}，请重新扫描`});
+      return;
+    }
+    update(it, result);
+    if (checkpoint) {
+      try {
+        await TaskStore.complete(batchId, path, result);
+        activeWrite?.pending.delete(path);
+      } catch {
+        checkpoint = false;
+        activeWrite = null;
+        taskNotice("进度保存失败，恢复时请核对文件变化。");
+      }
+    }
+    bar.style.width = `${++done / targets.length * 100}%`;
+  }
+  for (let start = 0; start < targets.length && !interrupted; start += width) {
     if (pauseRequested && !stopping) {
       $("pause").textContent = "继续";
       $("pause").disabled = false;
@@ -190,23 +512,18 @@ async function batch(mode) {
       await new Promise(resolve => { resume = resolve; });
     }
     if (stopping) break;
-    const path = it.path;
-    stat(`${writing ? "正在写入" : "正在预览"} ${done + 1}/${targets.length} · ${it.rel}`);
-    try {
-      const result = writing
-        ? await post("apply", {dir, path, cand: it.candidate, version: it.version, batch: batchId,
-                               fields: field ? [field] : it.missing})
-        : await post("scrape", {dir, path, dry: true, field});
-      update(it, result);
-    } catch (err) {
-      // 断线时不确定服务端是否已写入，不能把该项当作可移动的失败文件。
-      update(it, {status: "review", msg: `${err.message}，请重新扫描`});
-      stat(`任务中断：${err.message} · ${summary()}`);
-      return;
-    }
-    bar.style.width = `${++done / targets.length * 100}%`;
+    const group = targets.slice(start, start + width);
+    stat(`${writing ? "正在写入" : "正在预览"} ${done + 1}/${targets.length} · ${group[0].rel}`);
+    await Promise.all(group.map(process));
   }
-  stat((stopping ? "已停止 · " : writing ? "写入结束 · " : "预览结束，尚未写入 · ") + summary());
+  if (checkpoint && done === targets.length && !activeWrite?.pending.size) {
+    await TaskStore.remove(batchId);
+    activeWrite = null;
+  }
+  if (checkpoint) await refreshTasks();
+  const message = interrupted ? `任务中断：${interrupted}` : stopping ? "已停止" :
+    writing ? "写入结束" : "预览结束，尚未写入";
+  stat(`${message} · ${summary()}`);
 }
 
 async function moveFailed() {
@@ -216,6 +533,7 @@ async function moveFailed() {
   if (!paths.length || !confirm(`将 ${paths.length} 首失败文件移动到 ${root} 下的“_未刮削成功”文件夹？`)) return;
   const result = await post("move_failed", {dir: root, paths, versions});
   const moved = new Set(result.moved.map(entry => entry.path));
+  if (failed.some(it => moved.has(it.path) && it.groups?.length)) invalidateDuplicates();
   items = items.filter(it => !moved.has(it.path));
   for (const error of result.errors) {
     const it = items.find(it => it.path === error.path);
@@ -228,6 +546,7 @@ async function moveFailed() {
 function closeManual() {
   if (modal?.saving) return;
   modal = null;
+  $("mList").replaceChildren();
   $("modal").close();
   controls();
 }
@@ -235,7 +554,7 @@ function closeManual() {
 function openManual(it) {
   if (busy || modal) return;
   $("mTitle").textContent = it.rel;
-  $("keyword").value = "";
+  $("keyword").value = it.existing?.title ? [it.existing.title, it.existing.artist].filter(Boolean).join(" ") : "";
   $("modal").showModal();
   if (it.candidate) {
     modal = {it, dir: root, existing: it.existing, version: it.version};
@@ -246,17 +565,7 @@ function openManual(it) {
   controls();
 }
 
-function image(parent, url) {
-  if (!url) return;
-  const img = document.createElement("img");
-  img.alt = "封面";
-  img.referrerPolicy = "no-referrer";
-  img.onerror = () => img.remove();
-  img.src = url;
-  parent.append(img);
-}
-
-async function search(it) {
+async function search(it, refresh = false) {
   if (modal?.saving) return;
   const session = {it, dir: root};
   modal = session;
@@ -264,7 +573,7 @@ async function search(it) {
   $("mKw").textContent = "搜索中…";
   const keyword = $("keyword").value.trim();
   try {
-    const result = await post("candidates", {dir: session.dir, path: it.path, keyword});
+    const result = await post("candidates", {dir: session.dir, path: it.path, keyword, sources, refresh});
     if (modal !== session) return;
     Object.assign(session, result);
     if (!$("keyword").value) $("keyword").value = result.keyword;
@@ -282,7 +591,7 @@ function showList(session) {
   for (const song of session.candidates) {
     const row = document.createElement("div");
     row.className = "cand" + (song.confident ? " matched" : "");
-    image(row, song.album_img);
+    MediaReview.thumbnail(row, song.album_img);
     const info = document.createElement("div");
     info.className = "info";
     for (const [cls, text] of [
@@ -304,9 +613,12 @@ function showList(session) {
 function showDiff(session, song) {
   const list = $("mList");
   const old = session.existing;
+  const selectedSong = {...song};
+  let previewLyric;
   $("mKw").textContent = `${song.source} · ${song.score} 分 · ${song.reason} · 本地 ${old.duration} 秒 / 候选 ${song.duration || "?"} 秒`;
-  list.innerHTML = `<table id="diff"><thead><tr><th>写入字段</th><th>原始内容</th><th>候选内容</th></tr></thead>
-    <tbody></tbody></table><div id="notice" role="status"></div><div class="bar actions"></div>`;
+  list.innerHTML = `<div class="compare"><table id="diff"><thead><tr><th>写入字段</th><th>原始内容</th><th>候选内容</th></tr></thead>
+    <tbody></tbody></table><div id="mediaReview"></div></div>
+    <div id="notice" role="status"></div><div class="bar actions"></div>`;
   const chosen = [];
   for (const [key, label] of Object.entries(fields)) {
     const row = $("diff").tBodies[0].insertRow();
@@ -325,7 +637,7 @@ function showDiff(session, song) {
     cell(row, "").append(name);
     cell(row, before === true ? "已有" : before || "—");
     const next = cell(row, value || "—");
-    if (key === "cover") image(next, song.album_img);
+    if (key === "cover" || key === "lyric") next.id = key + "Value";
   }
   const actions = list.querySelector(".actions");
   button(actions, session.candidates ? "返回候选" : "其他候选", () =>
@@ -335,12 +647,13 @@ function showDiff(session, song) {
     const replacing = keys.filter(key => old[key]);
     if (replacing.length && !confirm("将覆盖已有的" + replacing.map(key => fields[key]).join("、") + "，确认写入？")) return;
     session.saving = true;
-    const controls = [...$("modal").querySelectorAll("button,input:not(:disabled)")];
+    const controls = [...$("modal").querySelectorAll("button:enabled,input:enabled,select:enabled")];
     controls.forEach(el => el.disabled = true);
     $("notice").textContent = "正在写入…";
     try {
-      const result = await post("apply", {dir: session.dir, path: session.it.path, cand: song,
-        fields: keys, overwrite: !!replacing.length, version: session.version});
+      const result = await post("apply", {dir: session.dir, path: session.it.path, cand: selectedSong,
+        fields: keys, overwrite: !!replacing.length, version: session.version,
+        preview_lyric: keys.includes("lyric") ? previewLyric : undefined});
       update(session.it, result);
       stat(summary());
       if (result.status === "fail") $("notice").textContent = result.msg;
@@ -355,6 +668,26 @@ function showDiff(session, song) {
   const refresh = () => { save.disabled = !chosen.some(box => box.checked); };
   chosen.forEach(box => box.onchange = refresh);
   refresh();
+  const file = {dir: session.dir, path: session.it.path, version: session.version};
+  session.local ||= post("media", file);
+  MediaReview.mount($("mediaReview"), {
+    song, candidates: session.candidates || [], existing: old, local: session.local,
+    loadLyric: () => post("lyric", {...file, cand: song}),
+    onCover(url) {
+      if (modal !== session || session.saving) return;
+      selectedSong.album_img = url;
+      const cover = chosen.find(box => box.value === "cover");
+      cover.disabled = false;
+      cover.checked = true;
+      $("coverValue").textContent = "已选封面";
+      refresh();
+    },
+    onLyric(text) {
+      if (modal !== session) return;
+      previewLyric = text;
+      $("lyricValue").textContent = "已预览 · " + text.split("\n").length + " 行";
+    }
+  });
   $("modal").scrollTop = 0;
 }
 
@@ -364,6 +697,7 @@ $("dir").oninput = () => {
   if (!root) return;
   root = "";
   items = [];
+  activeWrite = null;
   $("tableWrap").replaceChildren();
   stat("目录已更改，请重新扫描");
   controls();
@@ -473,9 +807,16 @@ async function undoChanges(session, rows) {
 }
 
 $("historyBtn").onclick = openHistory;
+$("csv").onclick = exportReport;
+$("sourcesBtn").onclick = editSources;
+$("tasksBtn").onclick = showTasks;
+$("duplicates").onclick = duplicates;
+$("extraClose").onclick = closeExtra;
+$("extraDialog").oncancel = event => { event.preventDefault(); closeExtra(); };
 $("historyClose").onclick = closeHistory;
 $("historyDialog").oncancel = event => { event.preventDefault(); closeHistory(); };
 $("fieldFilter").onchange = () => {
+  activeWrite = null;
   // 范围变化后不要把上一次的勾选带到另一个字段或扩大到整首歌。
   for (const it of items) {
     if (it.status === "preview") update(it, {status: "", msg: ""});
@@ -494,7 +835,7 @@ $("pause").onclick = () => {
   } else {
     pauseRequested = true;
     $("pause").disabled = true;
-    stat("当前歌曲处理完毕后暂停…");
+    stat("当前请求处理完毕后暂停…");
   }
 };
 $("stop").onclick = () => {
@@ -502,9 +843,11 @@ $("stop").onclick = () => {
   $("pause").disabled = true;
   if (resume) resume();
   $("stop").disabled = true;
-  stat("当前歌曲处理完毕后停止…");
+  stat("当前请求处理完毕后停止…");
 };
 $("move").onclick = () => run(moveFailed);
 $("mClose").onclick = closeManual;
 $("modal").oncancel = event => { event.preventDefault(); closeManual(); };
 $("searchForm").onsubmit = event => { event.preventDefault(); if (modal) search(modal.it); };
+$("refresh").onclick = () => { if (modal?.it) search(modal.it, true); };
+refreshTasks();
