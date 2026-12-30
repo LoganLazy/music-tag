@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Music Tag v{{VERSION}} · 音乐刮削工具</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/media.css">
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="folderIcon" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 10h18"/></symbol>
+  <symbol id="orderIcon" viewBox="0 0 24 24"><path d="M4 7h4m4 0h8M4 17h8m4 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="14" cy="17" r="2"/></symbol>
+  <symbol id="historyIcon" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></symbol>
+  <symbol id="taskIcon" viewBox="0 0 24 24"><path d="M10 6h11M10 12h11M10 18h11M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"/></symbol>
+  <symbol id="dupIcon" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></symbol>
+  <symbol id="downIcon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+</svg>
+<header>
+  <div class="frame mast">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="12" fill="#087969"/>
+        <circle cx="20" cy="20" r="13" stroke="#79debe" stroke-width="1.3" fill="none"/>
+        <path d="M12 17v6m5-10v14m6-17v20m5-14v8" stroke="#fff" stroke-linecap="round" stroke-width="2.6"/>
+      </svg>
+      Music Tag <span>音乐刮削工具 · v{{VERSION}}</span>
+    </div>
+    <nav>
+      <button id="tasksBtn" class="plain"><svg><use href="#taskIcon"/></svg>未完成任务<span id="taskCount" hidden></span></button>
+      <button id="sourcesBtn" class="plain"><svg><use href="#orderIcon"/></svg>数据源</button>
+    </nav>
+  </div>
+</header>
+<main class="frame">
+  <div id="taskNotice" role="status" hidden></div>
+  <section class="library">
+    <div class="heading">
+      <h1>本地音乐库</h1>
+      <button id="historyBtn" class="plain" hidden><svg><use href="#historyIcon"/></svg>操作历史与撤销</button>
+    </div>
+    <form id="scanForm" class="bar">
+      <button type="button" id="pick"><svg><use href="#folderIcon"/></svg>选择文件夹</button>
+      <input id="dir" aria-label="音乐目录" placeholder="或粘贴本地音乐目录路径" required>
+      <button class="primary" id="scan">扫描目录</button>
+    </form>
+    <div class="bar" id="tools" hidden>
+      <label for="fieldFilter">筛选</label>
+      <select id="fieldFilter">
+        <option value="">全部歌曲</option>
+        <option value="missing">有缺失的歌曲</option>
+        <option value="title">缺标题</option>
+        <option value="artist">缺艺术家</option>
+        <option value="album">缺专辑</option>
+        <option value="year">缺年份</option>
+        <option value="cover">缺封面</option>
+        <option value="lyric">缺歌词</option>
+        <option value="duplicates" id="duplicateOption" disabled>重复歌曲</option>
+      </select>
+      <span id="scope"></span>
+      <span class="space"></span>
+      <button id="duplicates" class="plain"><svg><use href="#dupIcon"/></svg>检查重复</button>
+      <button id="csv" class="plain"><svg><use href="#downIcon"/></svg>导出 CSV</button>
+    </div>
+  </section>
+  <section class="workspace">
+    <div id="batchBar" class="bar" hidden>
+      <button id="preview" disabled>批量预览</button>
+      <button id="apply" class="primary" disabled>写入选中</button>
+      <button id="pause" hidden>暂停</button>
+      <button id="stop" hidden>停止</button>
+      <span class="space"></span>
+      <button id="retry" hidden>重试失败项</button>
+      <button id="move" class="danger" hidden>移动失败项</button>
+    </div>
+    <div id="prog"><div></div></div>
+    <div id="stat" role="status"></div>
+    <div id="tableWrap">
+      <div class="empty landing">
+        <svg class="album" aria-hidden="true" viewBox="0 0 360 216" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="disc" x2=".9" y2="1">
+              <stop stop-color="#0d272c"/><stop offset=".25" stop-color="#3e585c"/>
+              <stop offset=".42" stop-color="#102729"/><stop offset=".62" stop-color="#173438"/>
+              <stop offset=".8" stop-color="#496568"/><stop offset="1" stop-color="#0c2426"/>
+            </linearGradient>
+            <clipPath id="sleeve"><rect x="59" y="27" width="164" height="164" rx="4"/></clipPath>
+          </defs>
+          <ellipse cx="182" cy="195" rx="145" ry="5" fill="#dce8e5"/>
+          <g transform="translate(221 107)">
+            <circle r="84" fill="url(#disc)"/>
+            <g stroke="#97bbb0" opacity=".31" fill="none">
+              <circle r="79"/><circle r="75"/><circle r="68"/><circle r="64"/><circle r="61"/>
+              <circle r="54"/><circle r="50"/><circle r="46"/><circle r="39"/><circle r="35"/>
+            </g>
+            <circle r="28" fill="#f7aa79"/><circle r="21" fill="none" stroke="#fff1d9"/>
+            <circle r="5" fill="#f4f8f7"/>
+          </g>
+          <g transform="rotate(-7 141 109)" clip-path="url(#sleeve)">
+            <rect x="59" y="27" width="164" height="164" fill="#a1dfce"/>
+            <circle cx="166" cy="86" r="32" fill="#fff2cb"/>
+            <path d="M55 120 98 83l43 39 33-24 51 45v54H55" fill="#52b69d"/>
+            <path d="M54 112q47 1 89 25t90-37v96H54" fill="#148a76"/>
+            <path d="M55 145q42-26 105 12t68-1v40H55" fill="#085548"/>
+            <path d="M59 169q48-26 97-4t71-8M59 175q48-26 97-4t71-8M59 181q48-26 97-4t71-8" fill="none" stroke="#81c8ad" opacity=".6"/>
+            <path d="M72 41h49m-49 5h31" stroke="#145647" stroke-width="3"/>
+            <path d="M65 27v164" stroke="#f2fff6" opacity=".6"/>
+          </g>
+          <path d="M295 24v23m-11-11h23M36 126v16m-8-8h16" stroke="#369482" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="314" cy="65" r="4" fill="#ffaf78"/>
+        </svg>
+        <strong>从一个音乐文件夹开始</strong>
+        <p>检查缺失标签，核对封面与歌词，再决定写入哪些内容。</p>
+        <span class="formats">FLAC　 /　 MP3　 /　 Ogg Vorbis</span>
+      </div>
+    </div>
+    <div class="empty" id="noMatches" hidden>没有符合筛选条件的歌曲</div>
+  </section>
+</main>
+<dialog id="historyDialog" aria-labelledby="historyTitle">
+  <button id="historyClose" class="close">关闭</button>
+  <h2 id="historyTitle">操作历史与撤销</h2>
+  <div id="historyNote" class="note" role="status"></div>
+  <div id="historyList"></div>
+</dialog>
+<dialog id="extraDialog" aria-labelledby="extraTitle">
+  <button id="extraClose" class="close">关闭</button>
+  <h2 id="extraTitle"></h2>
+  <div id="extraNote" class="note" role="status"></div>
+  <div id="extraList"></div>
+</dialog>
+<dialog id="modal" aria-labelledby="mTitle">
+  <button id="mClose" class="close">关闭</button>
+  <h2 id="mTitle"></h2>
+  <form id="searchForm" class="bar">
+    <input id="keyword" aria-label="搜索关键词" placeholder="修改歌名或艺人重新搜索">
+    <button>搜索候选</button>
+    <button id="refresh" type="button">刷新结果</button>
+  </form>
+  <div id="mKw" class="note" role="status"></div>
+  <div id="mList"></div>
+</dialog>
+<script src="/tasks.js"></script>
+<script src="/media.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

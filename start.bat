@@ -2,8 +2,15 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 echo ============================================
-echo   音乐刮削工具 启动中...
-echo   浏览器会自动打开，用完关闭本窗口即可停止
+echo   Music Tag 音乐刮削工具
 echo ============================================
-python app.py
-pause
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" app.py %*
+) else (
+    python app.py %*
+)
+if errorlevel 1 (
+    echo 启动失败，请检查上方提示及项目目录中的 music-tag.log。
+    pause
+    exit /b 1
+)
